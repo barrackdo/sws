@@ -25,7 +25,7 @@ const (
 	searchURL = "https://scoopsearch.search.windows.net/indexes/apps/docs/search?api-version=2020-06-30"
 )
 
-var version = "0.1.0"
+var version = "0.2.0"
 
 type searchOptions struct {
 	sort       string
@@ -251,34 +251,71 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+func (m model) effectiveSize() (int, int) {
+	width, height := m.width, m.height
+	if width <= 0 {
+		width = 80
+	}
+	if height <= 0 {
+		height = 24
+	}
+	return width, height
+}
+
+func appendLines(dst []string, s string) []string {
+	if s == "" {
+		return append(dst, "")
+	}
+	return append(dst, strings.Split(s, "\n")...)
+}
+
 func (m model) View() string {
-	var b strings.Builder
-	b.WriteString(titleStyle.Render(text(m.language, "title")))
-	b.WriteString("\n")
-	b.WriteString(m.input.View())
-	b.WriteString("\n\n")
+	if m.detail && len(m.apps) > 0 {
+		return m.detailView()
+	}
+
+	width, height := m.effectiveSize()
+
+	var topLines []string
+	topLines = appendLines(topLines, titleStyle.Render(text(m.language, "title")))
+	topLines = appendLines(topLines, m.input.View())
+	topLines = append(topLines, "")
+
 	if m.loading {
-		b.WriteString(mutedStyle.Render(text(m.language, "loading") + "\n"))
+		topLines = appendLines(topLines, mutedStyle.Render(wrap(text(m.language, "loading"), max(1, width))))
 	}
 	if m.err != nil {
-		b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("9")).Render(wrap(text(m.language, "errorPrefix")+m.err.Error(), max(20, m.width-6))) + "\n")
+		errText := wrap(text(m.language, "errorPrefix")+m.err.Error(), max(20, width-6))
+		topLines = appendLines(topLines, lipgloss.NewStyle().Foreground(lipgloss.Color("9")).Render(errText))
 	}
 	if len(m.apps) == 0 && !m.loading && m.err == nil {
+		var msg string
 		if strings.TrimSpace(m.input.Value()) != "" {
-			b.WriteString(mutedStyle.Render(text(m.language, "noResults") + "\n"))
+			msg = text(m.language, "noResults")
 		} else {
-			b.WriteString(mutedStyle.Render(text(m.language, "prompt") + "\n"))
+			msg = text(m.language, "prompt")
 		}
+		topLines = appendLines(topLines, mutedStyle.Render(wrap(msg, max(1, width))))
 	}
+
+	footerLines := appendLines(nil, helpStyle.Render(wrap(text(m.language, "listHelp"), max(1, width))))
+
+	bodyLines := append([]string{}, topLines...)
 	if len(m.apps) > 0 {
-		available := max(18, m.width-2)
+		available := max(18, width-2)
 		columnWidth := available - 8
 		nameW := max(3, min(34, columnWidth*3/7))
 		versionW := max(3, min(18, columnWidth/5))
 		sourceW := max(3, columnWidth-nameW-versionW)
-		header := fmt.Sprintf("    %-*s  %-*s  %-*s\n", nameW, truncate(text(m.language, "name"), nameW), versionW, truncate(text(m.language, "version"), versionW), sourceW, truncate(text(m.language, "source"), sourceW))
-		b.WriteString(header)
-		limit := max(1, m.height-15)
+
+		header := "    " + padRight(text(m.language, "name"), nameW) + "  " + padRight(text(m.language, "version"), versionW) + "  " + padRight(text(m.language, "source"), sourceW)
+		rule := mutedStyle.Render("  " + strings.Repeat("─", max(1, available-2)))
+
+		legendWidth := max(1, width-6)
+		legendLines := strings.Split(wrap(text(m.language, "scrollLegend"), legendWidth), "\n")
+		fixedListLines := 4 + len(legendLines)
+		limit := max(1, height-len(topLines)-fixedListLines-1-len(footerLines))
+
 		start := max(0, m.selected-limit+1)
 		end := min(len(m.apps), start+limit)
 		topMarker, bottomMarker := text(m.language, "scrollUpEnd"), text(m.language, "scrollDownEnd")
@@ -288,30 +325,40 @@ func (m model) View() string {
 		if end < len(m.apps) || end < m.total {
 			bottomMarker = text(m.language, "scrollDown")
 		}
-		b.WriteString(mutedStyle.Render("  " + strings.Repeat("─", max(1, available-2))))
-		b.WriteByte('\n')
-		b.WriteString("\n")
-		b.WriteString(mutedStyle.Render(fmt.Sprintf("  %s  %s", topMarker, formatPosition(m.selected+1, max(m.total, len(m.apps))))))
-		b.WriteByte('\n')
+
+		bodyLines = append(bodyLines, header, rule, "")
+		bodyLines = append(bodyLines, mutedStyle.Render(fmt.Sprintf("  %s  %s", topMarker, formatPosition(m.selected+1, max(m.total, len(m.apps))))))
 		for i := start; i < end; i++ {
 			a := m.apps[i]
-			nameCell := fmt.Sprintf("%-*s", nameW, truncate(a.displayName(), nameW))
-			versionCell := fmt.Sprintf("%-*s", versionW, truncate(strings.TrimSpace(a.Version), versionW))
-			sourceCell := fmt.Sprintf("%-*s", sourceW, truncate(strings.TrimSpace(a.Metadata.Repository), sourceW))
+			nameCell := padRight(a.displayName(), nameW)
+			versionCell := padRight(strings.TrimSpace(a.Version), versionW)
+			sourceCell := padRight(strings.TrimSpace(a.Metadata.Repository), sourceW)
 			if i == m.selected {
-				b.WriteString("  " + selectStyle.Render("›") + " " + nameCell + "  " + versionCell + "  " + sourceCell + "\n")
+				bodyLines = append(bodyLines, "  "+selectStyle.Render("›")+" "+nameCell+"  "+versionCell+"  "+sourceCell)
 			} else {
-				b.WriteString("    " + nameCell + "  " + versionCell + "  " + sourceCell + "\n")
+				bodyLines = append(bodyLines, "    "+nameCell+"  "+versionCell+"  "+sourceCell)
 			}
 		}
-		b.WriteString(mutedStyle.Render("  " + bottomMarker + "  " + text(m.language, "scrollLegend")))
-		b.WriteByte('\n')
+
+		bottomPrefix := "  " + bottomMarker + "  "
+		bottomIndent := strings.Repeat(" ", lipgloss.Width(bottomPrefix))
+		for i, line := range legendLines {
+			if i == 0 {
+				bodyLines = append(bodyLines, mutedStyle.Render(bottomPrefix+line))
+			} else {
+				bodyLines = append(bodyLines, mutedStyle.Render(bottomIndent+line))
+			}
+		}
 	}
-	b.WriteString("\n" + helpStyle.Render(text(m.language, "listHelp")))
-	if m.detail && len(m.apps) > 0 {
-		return m.detailView()
+
+	emptyLines := max(0, height-len(bodyLines)-len(footerLines))
+	allLines := make([]string, 0, len(bodyLines)+emptyLines+len(footerLines))
+	allLines = append(allLines, bodyLines...)
+	for range emptyLines {
+		allLines = append(allLines, "")
 	}
-	return b.String()
+	allLines = append(allLines, footerLines...)
+	return strings.Join(allLines, "\n")
 }
 
 func formatPosition(position, total int) string {
@@ -330,17 +377,26 @@ func (a app) displayName() string {
 	return name
 }
 
+func (m model) detailDimensions() (width, height, innerWidth, innerHeight int, header, footer string) {
+	width, height = m.effectiveSize()
+	boxWidth := max(20, min(width-2, 90))
+	boxHeight := min(height, max(5, height-2))
+	innerWidth = max(12, boxWidth-4)
+	header = titleStyle.Render(text(m.language, "detailTitle"))
+	footer = helpStyle.Render(wrap(text(m.language, "detailHelp"), innerWidth))
+	chromeHeight := 2 + lipgloss.Height(header) + lipgloss.Height(footer)
+	innerHeight = max(1, boxHeight-chromeHeight)
+	return width, height, innerWidth, innerHeight, header, footer
+}
+
 func (m model) detailView() string {
 	viewport := m.detailViewport
-	boxWidth := max(20, min(m.width-2, 90))
-	boxHeight := max(7, m.height-2)
-	innerWidth := max(12, boxWidth-4)
-	innerHeight := max(1, boxHeight-5)
+	width, height, innerWidth, innerHeight, header, footer := m.detailDimensions()
 	viewport.Width = innerWidth
 	viewport.Height = innerHeight
-	contentView := titleStyle.Render(text(m.language, "detailTitle")) + "\n" + viewport.View() + "\n" + helpStyle.Render(text(m.language, "detailHelp"))
-	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("62")).Padding(0, 1).Width(innerWidth).Render(contentView)
-	return lipgloss.Place(max(1, m.width), max(1, m.height), lipgloss.Center, lipgloss.Center, box)
+	contentView := header + "\n" + viewport.View() + "\n" + footer
+	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("62")).Padding(0, 1).Width(innerWidth + 2).Render(contentView)
+	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
 }
 
 func (m *model) openDetail() {
@@ -350,16 +406,7 @@ func (m *model) openDetail() {
 }
 
 func (m *model) resizeDetail() {
-	if m.width <= 0 {
-		m.width = 80
-	}
-	if m.height <= 0 {
-		m.height = 24
-	}
-	boxWidth := max(20, min(m.width-2, 90))
-	boxHeight := max(7, m.height-2)
-	innerWidth := max(12, boxWidth-4)
-	innerHeight := max(1, boxHeight-5)
+	_, _, innerWidth, innerHeight, _, _ := m.detailDimensions()
 	if m.detailViewport.Width == 0 && m.detailViewport.Height == 0 {
 		m.detailViewport = viewport.New(innerWidth, innerHeight)
 	}
@@ -532,14 +579,43 @@ func stringify(v any) string {
 }
 
 func truncate(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
+	if n <= 0 {
+		return ""
+	}
+	if lipgloss.Width(s) <= n {
 		return s
 	}
-	if n < 2 {
-		return string(r[:n])
+	ellipsis := "…"
+	ellipsisW := lipgloss.Width(ellipsis)
+	if n <= ellipsisW {
+		var out string
+		for _, r := range s {
+			piece := string(r)
+			if lipgloss.Width(out+piece) > n {
+				break
+			}
+			out += piece
+		}
+		return out
 	}
-	return string(r[:n-1]) + "…"
+	var out string
+	for _, r := range s {
+		piece := string(r)
+		if lipgloss.Width(out+piece)+ellipsisW > n {
+			break
+		}
+		out += piece
+	}
+	return out + ellipsis
+}
+
+func padRight(s string, width int) string {
+	s = truncate(s, width)
+	w := lipgloss.Width(s)
+	if w >= width {
+		return s
+	}
+	return s + strings.Repeat(" ", width-w)
 }
 
 func wrap(s string, width int) string {
