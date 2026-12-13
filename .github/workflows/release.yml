@@ -1,0 +1,72 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.2.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run tests
+        run: go test -v ./...
+
+      - name: Build Windows binaries
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $version = $tag -replace '^v', ''
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+
+          foreach ($arch in @("amd64", "arm64")) {
+            $stage = Join-Path dist "stage-$arch"
+            New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+            $env:GOOS = "windows"
+            $env:GOARCH = $arch
+            $env:CGO_ENABLED = "0"
+
+            go build -trimpath -ldflags "-s -w -X main.version=$version" -o (Join-Path $stage "sws.exe") .
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            Copy-Item README.md -Destination $stage
+            $zipPath = Join-Path dist "sws_${tag}_windows_${arch}.zip"
+            Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zipPath -Force
+          }
+
+          $checksumLines = Get-ChildItem -Path (Join-Path dist "*.zip") | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          [System.IO.File]::WriteAllLines((Join-Path (Resolve-Path dist).Path "checksums.txt"), $checksumLines, [System.Text.UTF8Encoding]::new($false))
+
+      - name: Create GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          $assets = Get-ChildItem -Path dist -File | Where-Object { $_.Extension -eq ".zip" -or $_.Name -eq "checksums.txt" } | ForEach-Object { $_.FullName }
+          gh release create $env:RELEASE_TAG @assets --title $env:RELEASE_TAG --generate-notes
